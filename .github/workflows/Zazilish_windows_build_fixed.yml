@@ -1,0 +1,55 @@
+name: Build Zazilish Windows 1.0
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows.yml', 'Zazilish_Windows_1.0_source.zip']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore Windows source ZIP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'Zazilish_Windows_1.0_source.zip'
+          if (!(Test-Path -LiteralPath $zip)) { throw 'Upload Zazilish_Windows_1.0_source.zip to the repository root first.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP\zaz-win" -Force
+      - name: Compile and test x64 and Win32
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location "$env:RUNNER_TEMP\zaz-win\Zazilish_Windows_1.0"
+          foreach ($arch in @('x64','Win32')) {
+            cmake -S . -B "build/$arch" -G "Visual Studio 17 2022" -A $arch -DZAZ_LANGID=0x0409
+            if ($LASTEXITCODE) { throw "Configure failed: $arch" }
+            cmake --build "build/$arch" --config Release
+            if ($LASTEXITCODE) { throw "Build failed: $arch" }
+            ctest --test-dir "build/$arch" -C Release --output-on-failure
+            if ($LASTEXITCODE) { throw "Tests failed: $arch" }
+          }
+      - name: Package native installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location "$env:RUNNER_TEMP\zaz-win\Zazilish_Windows_1.0"
+          $dist = "$env:GITHUB_WORKSPACE\dist"
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          foreach ($arch in @('x64','Win32')) {
+            $dest = Join-Path $dist "build/$arch/Release"
+            New-Item -ItemType Directory -Path $dest -Force | Out-Null
+            Copy-Item "build/$arch/Release/ZazilishIME.dll" $dest
+          }
+          foreach ($file in @('Install.cmd','Uninstall.cmd','Install.ps1','Uninstall.ps1','Setup.ps1','Remove.ps1','Enable-Profile.ps1','Disable-Profile.ps1','README.md','layout.json','keyboard-preview.html')) {
+            Copy-Item $file $dist
+          }
+          Get-ChildItem $dist -Recurse -Filter '*.dll' | Get-FileHash -Algorithm SHA256 | Format-List | Out-String | Set-Content "$dist\SHA256.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zazilish-Windows-1.0-x64
+          path: dist/
+          if-no-files-found: error
